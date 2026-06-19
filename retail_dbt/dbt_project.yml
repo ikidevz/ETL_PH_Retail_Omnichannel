@@ -1,0 +1,44 @@
+name: retail_dbt
+version: "1.0.0"
+config-version: 2
+
+profile: retail_analytics
+
+# File path settings
+model-paths: ["models"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+analysis-paths: ["analyses"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+# ------------------------------------------------------------------
+# Global model defaults + per-folder overrides
+# ------------------------------------------------------------------
+models:
+  retail_dbt:
+    staging:
+      +schema: silver
+      +materialized: view
+      +tags: ["silver", "staging"]
+
+    marts:
+      core:
+        +schema: gold
+        +materialized: table
+        +tags: ["gold", "core"]
+
+      reporting:
+        +schema: gold
+        +materialized: table
+        +tags: ["gold", "reporting"]
+
+# ------------------------------------------------------------------
+# Variables (override at runtime: dbt run --vars '{"start_date": "2025-01-01"}')
+# ------------------------------------------------------------------
+vars:
+  start_date: "2020-01-01"
+  end_date: "2026-12-31"

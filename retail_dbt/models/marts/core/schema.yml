@@ -1,0 +1,530 @@
+version: 2
+
+models:
+  # ----------------------------------------------------------------
+  # DIMENSION TABLES
+  # ----------------------------------------------------------------
+
+  - name: dim_date
+    description: >
+      Date dimension seeded from dim_date.csv. Covers 2023-01-01 to 2026-12-31.
+      Includes PH public holidays and sale-season flags (11.11, 12.12, Christmas,
+      Summer). Loaded via dbt seed — do not join to stg_sales for date attributes.
+    columns:
+      - name: date_key
+        description: Calendar date. Primary key. Joins to all fact tables.
+        tests:
+          - not_null
+          - unique
+      - name: day_of_week_num
+        description: 0=Sunday … 6=Saturday (matches Snowflake EXTRACT DOW).
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+                max_value: 6
+      - name: day_of_week_name
+        description: Full weekday name (Sunday–Saturday).
+        tests:
+          - not_null
+          - accepted_values:
+              values:
+                [Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday]
+      - name: month_num
+        description: Month number 1–12.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 1
+                max_value: 12
+      - name: quarter
+        description: Quarter number 1–4.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 1
+                max_value: 4
+      - name: year
+        description: Four-digit year.
+        tests:
+          - not_null
+      - name: is_weekend
+        description: TRUE for Saturday and Sunday.
+        tests:
+          - not_null
+      - name: is_ph_holiday
+        description: TRUE for Philippine public holidays.
+        tests:
+          - not_null
+      - name: is_sale_season
+        description: TRUE for 11.11, 12.12, Christmas week, and summer months (Mar–Apr).
+        tests:
+          - not_null
+
+  - name: dim_customer
+    description: >
+      One row per unique customer. Sourced from stg_customers.
+      Surrogate key generated via dbt_utils.generate_surrogate_key on customer_id.
+      PII fields (email, phone, birth_date) are intentionally excluded.
+    columns:
+      - name: customer_key
+        description: Surrogate key (MD5 hash of customer_id). Primary key.
+        tests:
+          - not_null
+          - unique
+
+      - name: customer_id_nk
+        description: Natural key from source CRM system.
+        tests:
+          - not_null
+          - unique
+
+      - name: loyalty_tier
+        description: Customer segment label.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - VIP
+                  - Loyal
+                  - Regular
+                  - Occasional
+                  - At-Risk
+                  - New
+                  - Unknown
+
+      - name: region
+        description: PH regional grouping (NCR, Region VII, etc.).
+        tests:
+          - not_null
+
+      - name: city
+        description: City within the region.
+        tests:
+          - not_null
+
+      - name: acquisition_channel
+        description: Marketing channel that brought the customer in.
+        tests:
+          - accepted_values:
+              arguments:
+                values:
+                  - Lazada
+                  - Shopee
+                  - TikTok Shop
+                  - Walk-In
+                  - Trade Fair
+                  - Pop-Up Store
+                  - Referral
+                  - Word of Mouth
+                  - Partner Referral
+                  - Facebook Ads
+                  - Instagram Ads
+                  - Google Ads
+                  - YouTube Ads
+                  - TikTok Ads
+                  - Facebook Organic
+                  - Instagram Organic
+                  - TikTok Organic
+                  - SEO
+                  - Email Marketing
+                  - Messenger
+                  - WhatsApp
+                  - Viber
+                  - Affiliate
+                  - Influencer
+                  - Corporate Account
+                  - Unknown
+
+      - name: preferred_channel
+        description: Customer's preferred shopping mode.
+        tests:
+          - accepted_values:
+              arguments:
+                values:
+                  - Online
+                  - In-Store
+                  - Both
+                  - Unknown
+
+      - name: is_active
+        description: TRUE if customer is currently active.
+        tests:
+          - not_null
+
+  - name: dim_product
+    description: >
+      One row per unique SKU. Sourced from stg_sales (no dedicated product feed).
+      unit_cost uses MIN() aggregation to ensure determinism across sales rows.
+      If a raw_products table is added later, swap the CTE source there.
+    columns:
+      - name: product_key
+        description: Surrogate key (MD5 hash of product_sku). Primary key.
+        tests:
+          - not_null
+          - unique
+      - name: sku_nk
+        description: Natural key — SKU code from source.
+        tests:
+          - not_null
+          - unique
+      - name: product_name
+        description: Product display name.
+        tests:
+          - not_null
+      - name: category
+        description: Product category.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Electronics
+                  - Mobile Phones
+                  - Computers & Accessories
+                  - Home Appliances
+                  - Apparel
+                  - Footwear
+                  - Beauty
+                  - Personal Care
+                  - Health & Wellness
+                  - Grocery
+                  - Beverages
+                  - Home and Living
+                  - Furniture
+                  - Kitchenware
+                  - Sports
+                  - Outdoor
+                  - Toys
+                  - Baby Products
+                  - Pet Supplies
+                  - Books & Stationery
+                  - Automotive
+                  - Gaming
+      - name: brand
+        description: Brand name.
+        tests:
+          - not_null
+      - name: unit_cost
+        description: Minimum landed cost in PHP across all sales rows for this SKU.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+
+  - name: dim_store
+    description: >
+      One row per sales channel or physical store location.
+      Grain: physical stores key on store_id; online channels key on channel name.
+      store_channel_nk is the natural key used to join from fct_sales via
+      COALESCE(store_id, channel).
+    columns:
+      - name: store_key
+        description: Surrogate key (MD5 hash of store_channel_nk). Primary key.
+        tests:
+          - not_null
+          - unique
+      - name: store_channel_nk
+        description: >
+          Natural join key. Equals store_id for physical stores,
+          channel name for online channels.
+        tests:
+          - not_null
+          - unique
+      - name: store_id_nk
+        description: Physical store identifier (STR-*). NULL for online channels.
+      - name: channel_nk
+        description: Channel name (e.g. Lazada, In-Store-BGC).
+        tests:
+          - not_null
+      - name: store_type
+        description: PHYSICAL or ONLINE.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["PHYSICAL", "ONLINE"]
+      - name: region
+        description: PH region where the store or channel is primarily attributed.
+        tests:
+          - not_null
+
+  - name: dim_supplier
+    description: >
+      One row per supplier. Lead time tier derived from average lead_time_days
+      across all POs for that supplier.
+    columns:
+      - name: supplier_key
+        description: Surrogate key (MD5 hash of supplier_id). Primary key.
+        tests:
+          - not_null
+          - unique
+      - name: supplier_id_nk
+        description: Natural key from procurement system.
+        tests:
+          - not_null
+          - unique
+      - name: supplier_name
+        description: Supplier company name.
+        tests:
+          - not_null
+      - name: supplier_country
+        description: Country of the supplier (PH, CN, KR, JP, US).
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["PH", "CN", "KR", "JP", "US"]
+      - name: lead_time_tier
+        description: FAST (≤14 days), STANDARD (≤30 days), or LONG (>30 days).
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["FAST", "STANDARD", "LONG"]
+
+  # ----------------------------------------------------------------
+  # FACT TABLES
+  # ----------------------------------------------------------------
+
+  - name: fct_sales
+    description: >
+      Grain: 1 row per order line.
+      Incremental materialization — new rows appended daily based on _loaded_at.
+      All dimension foreign keys validated via relationship tests.
+    columns:
+      - name: order_line_id
+        description: Natural + surrogate key for this fact row.
+        tests:
+          - not_null
+          - unique
+      - name: order_id
+        description: Parent order identifier.
+        tests:
+          - not_null
+      - name: date_key
+        description: FK → dim_date.date_key.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
+      - name: customer_key
+        description: FK → dim_customer.customer_key.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_customer')
+              field: customer_key
+      - name: product_key
+        description: FK → dim_product.product_key.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_product')
+              field: product_key
+      - name: store_key
+        description: FK → dim_store.store_key.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_store')
+              field: store_key
+      - name: qty_sold
+        description: Units sold on this line. Must be ≥ 1.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 1
+      - name: gross_sales
+        description: Revenue before discount in PHP.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: net_sales
+        description: Revenue after discount in PHP.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+                max_value: 500000
+      - name: discount_amount
+        description: gross_sales − net_sales. Cannot be negative.
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: is_returned
+        description: TRUE if this line item was returned.
+        tests:
+          - not_null
+      - name: payment_method
+        description: Payment method used.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - GCash
+                  - Maya
+                  - GrabPay
+                  - Credit Card
+                  - Debit Card
+                  - Bank Transfer
+                  - Online Banking
+                  - Cash
+                  - Cash on Delivery (COD)
+                  - SPayLater
+                  - BillEase
+                  - Atome
+
+  - name: fct_inventory
+    description: >
+      Grain: 1 row per SKU per location per day.
+      store_key resolves to dim_store for store locations.
+      Warehouse locations (WH-*) not in dim_store resolve to 'UNKNOWN'.
+    columns:
+      - name: date_key
+        description: FK → dim_date.date_key.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
+      - name: product_key
+        description: FK → dim_product.product_key.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_product')
+              field: product_key
+      - name: store_key
+        description: >
+          FK → dim_store.store_key.
+          Warehouse rows not in dim_store will carry value 'UNKNOWN'.
+        tests:
+          - not_null
+      - name: location_id
+        description: Raw store or warehouse identifier (STR-* or WH-*).
+        tests:
+          - not_null
+      - name: location_type
+        description: STORE or WAREHOUSE.
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["STORE", "WAREHOUSE"]
+      - name: on_hand_qty
+        description: Physical stock. Cannot be negative.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: days_of_supply
+        description: Estimated days of remaining stock at current sell-through.
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: is_stockout
+        description: TRUE when on_hand_qty = 0.
+        tests:
+          - not_null
+      - name: is_overstock
+        description: TRUE when on_hand_qty > 400.
+        tests:
+          - not_null
+
+  - name: fct_supply_chain
+    description: >
+      Grain: 1 row per purchase order.
+      Tracks full PO lifecycle from creation through goods receipt.
+    columns:
+      - name: po_number
+        description: Purchase order natural key.
+        tests:
+          - not_null
+          - unique
+      - name: date_key
+        description: FK → dim_date.date_key (PO creation date).
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
+      - name: product_key
+        description: FK → dim_product.product_key.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_product')
+              field: product_key
+      - name: supplier_key
+        description: FK → dim_supplier.supplier_key.
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_supplier')
+              field: supplier_key
+      - name: qty_ordered
+        description: Units requested. Must be positive.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 1
+      - name: qty_received
+        description: Units received. Cannot be negative.
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: qty_variance
+        description: qty_ordered − qty_received.
+        tests:
+          - not_null
+      - name: lead_time_days
+        description: Agreed lead time in days.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 1
+      - name: delay_days
+        description: Days past expected delivery. 0 = on time.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: total_po_value_php
+        description: Total PO value in PHP (qty_ordered × unit_cost).
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: status
+        description: PO lifecycle status.
+        tests:
+          - not_null
+          - accepted_values:
+              values:
+                - DRAFT
+                - SUBMITTED
+                - CONFIRMED
+                - SHIPPED
+                - PARTIALLY_RECEIVED
+                - RECEIVED
+                - CLOSED
+      - name: is_delayed
+        description: TRUE when delay_days > 0.
+        tests:
+          - not_null

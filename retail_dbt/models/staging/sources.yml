@@ -1,0 +1,324 @@
+# models/staging/sources.yml
+version: 2
+
+# ------------------------------------------------------------------
+# Sources — Bronze layer
+# ------------------------------------------------------------------
+sources:
+  - name: bronze
+    database: retail_db
+    schema: bronze
+    description: >
+      Raw ingestion layer. Data is loaded as-is from CSV files via COPY INTO.
+      No transformations applied. All tables carry a _loaded_at audit column.
+    tables:
+      - name: raw_sales_transactions
+        description: POS and e-commerce order lines from all channels.
+        columns:
+          - name: order_id
+            description: UUID identifying the parent order.
+          - name: order_line_id
+            description: UUID identifying the individual line item. Primary key.
+          - name: order_date
+            description: Date the order was placed.
+          - name: customer_id
+            description: Foreign key to raw_customers.
+          - name: product_sku
+            description: SKU code for the product sold.
+          - name: product_name
+            description: Name of the product.
+          - name: category
+            description: Product category.
+          - name: brand
+            description: Brand name.
+          - name: channel
+            description: Sales channel.
+          - name: region
+            description: Sales region.
+          - name: store_id
+            description: Store identifier for physical channels. NULL for online.
+          - name: qty
+            description: Quantity ordered on this line.
+          - name: unit_cost
+            description: Landed cost per unit in PHP.
+          - name: unit_price
+            description: Selling price per unit in PHP before discount.
+          - name: discount_pct
+            description: Percentage discount applied (0–100).
+          - name: gross_sales
+            description: unit_price × qty before discount.
+          - name: net_sales
+            description: gross_sales after discount.
+          - name: payment_method
+            description: Payment method used.
+            tests:
+              - not_null
+              - accepted_values:
+                  arguments:
+                    values:
+                      - GCash
+                      - Maya
+                      - GrabPay
+                      - Credit Card
+                      - Debit Card
+                      - Bank Transfer
+                      - Online Banking
+                      - Cash
+                      - Cash on Delivery (COD)
+                      - SPayLater
+                      - BillEase
+                      - Atome
+          - name: is_returned
+            description: TRUE if this line was returned.
+          - name: currency
+            description: Currency code.
+          - name: _loaded_at
+            description: Timestamp when the row was loaded into Snowflake.
+
+      - name: raw_inventory_snapshots
+        description: Daily on-hand inventory per SKU per store or warehouse.
+        columns:
+          - name: snapshot_date
+            description: Date of the inventory count.
+          - name: location_id
+            description: Store (STR-*) or warehouse (WH-*) identifier.
+          - name: location_type
+            description: Type of location (store or warehouse).
+          - name: product_sku
+            description: SKU code.
+          - name: on_hand_qty
+            description: Physical quantity available.
+          - name: reserved_qty
+            description: Quantity reserved for pending orders.
+          - name: in_transit_qty
+            description: Quantity en route from supplier.
+          - name: reorder_point
+            description: Threshold below which a replenishment order is triggered.
+          - name: is_stockout
+            description: TRUE when on_hand_qty = 0.
+          - name: is_overstock
+            description: TRUE when on_hand_qty > 400.
+          - name: days_of_supply
+            description: Estimated days of stock remaining at current sell-through rate.
+          - name: last_received_date
+            description: Date of last goods receipt for this SKU at this location.
+          - name: _loaded_at
+            description: Timestamp when the row was loaded into Snowflake.
+
+      - name: raw_customers
+        description: CRM export of registered customers.
+        columns:
+          - name: customer_id
+            description: Unique customer identifier. Primary key.
+          - name: first_name
+            description: Customer's first name.
+          - name: last_name
+            description: Customer's last name.
+          - name: email
+            description: Customer email. Masked in silver layer.
+          - name: phone
+            description: Customer phone number.
+          - name: gender
+            description: Customer gender.
+          - name: birth_date
+            description: Customer date of birth.
+          - name: region
+            description: Customer region.
+          - name: city
+            description: Customer city.
+          - name: acquisition_channel
+            description: Channel through which customer was acquired.
+          - name: registration_date
+            description: Date the customer registered.
+          - name: loyalty_tier
+            description: Segment label (VIP, Loyal, Regular, Occasional, At-Risk, New).
+          - name: loyalty_points
+            description: Current loyalty points balance.
+          - name: is_active
+            description: TRUE if customer is considered active.
+          - name: preferred_channel
+            description: Customer's preferred shopping channel.
+          - name: _loaded_at
+            description: Timestamp when the row was loaded into Snowflake.
+
+      - name: raw_supply_chain_events
+        description: Purchase order lifecycle events from procurement to goods receipt.
+        columns:
+          - name: po_number
+            description: Purchase order identifier. Primary key.
+          - name: po_date
+            description: Date the purchase order was created.
+          - name: supplier_id
+            description: Foreign key to supplier master.
+          - name: supplier_name
+            description: Name of the supplier.
+          - name: supplier_country
+            description: Country of the supplier.
+          - name: product_sku
+            description: SKU ordered on this PO.
+          - name: destination_wh
+            description: Destination warehouse code.
+          - name: qty_ordered
+            description: Units requested on the PO.
+          - name: unit_cost
+            description: Unit cost in PHP.
+          - name: total_po_value_php
+            description: Total value of the PO in PHP.
+          - name: expected_delivery
+            description: Expected delivery date.
+          - name: actual_delivery
+            description: Actual delivery date.
+          - name: qty_received
+            description: Units actually received. 0 if not yet delivered.
+          - name: qty_variance
+            description: qty_ordered − qty_received.
+          - name: lead_time_days
+            description: Agreed lead time in days.
+          - name: delay_days
+            description: Actual days past expected delivery (0 if on time).
+          - name: status
+            description: PO lifecycle status.
+          - name: is_delayed
+            description: TRUE when delay_days > 0.
+          - name: _loaded_at
+            description: Timestamp when the row was loaded into Snowflake.
+
+  # ----------------------------------------------------------------
+  # Sources — Gold layer (dim_date loaded by generate_dim_date.py)
+  # ----------------------------------------------------------------
+  - name: gold
+    database: retail_db
+    schema: gold
+    tables:
+      - name: dim_date
+        description: >
+          Date dimension loaded by scripts/generate_dim_date.py.
+          Covers 2020-01-01 to 2026-12-31 with PH holidays and sale-season flags.
+
+# ------------------------------------------------------------------
+# Staging Models — Silver layer
+# ------------------------------------------------------------------
+models:
+  - name: stg_sales
+    description: >
+      Cleaned and typed sales transactions from bronze.raw_sales_transactions.
+      Nulls on order_id / order_date removed. net_sales recalculated to guard
+      against rounding drift in the source.
+    columns:
+      - name: order_id
+        description: UUID of the parent order.
+        tests:
+          - not_null
+      - name: order_line_id
+        description: UUID of the order line. Natural key — unique per row.
+        tests:
+          - not_null
+          - unique
+      - name: order_date
+        description: Date the order was placed (DATE type).
+        tests:
+          - not_null
+      - name: customer_id
+        description: Uppercased and trimmed customer identifier.
+        tests:
+          - not_null
+      - name: product_sku
+        description: Uppercased and trimmed SKU code.
+        tests:
+          - not_null
+      - name: product_name
+        description: Name of the product.
+      - name: category
+        description: Normalized product category.
+        tests:
+          - not_null
+      - name: brand
+        description: Brand name.
+      - name: channel
+        description: Sales channel.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Lazada
+                  - Shopee
+                  - TikTok Shop
+                  - SM Online
+                  - Landers Online
+                  - Puregold Online
+                  - MetroMart
+                  - Samsung Online Store
+                  - Apple Store PH
+                  - Nike Online
+                  - Adidas Online
+                  - In-Store-BGC
+                  - In-Store-Makati
+                  - In-Store-Quezon City
+                  - In-Store-Pampanga
+                  - In-Store-Cebu
+                  - In-Store-Davao
+                  - In-Store-Iloilo
+                  - In-Store-Bacolod
+                  - In-Store-Cagayan de Oro
+      - name: region
+        description: Sales region.
+      - name: qty
+        description: Must be a positive integer.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 1
+      - name: gross_sales
+        description: unit_price × qty before discount.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: net_sales
+        description: Recalculated net revenue after discount.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+                max_value: 500000
+      - name: currency
+        description: Must be PHP for all PH retail transactions.
+        tests:
+          - accepted_values:
+              arguments:
+                values: ["PHP"]
+
+  - name: stg_inventory
+    # ... (rest remains the same)
+    columns:
+      - name: snapshot_date
+        description: Date of the inventory snapshot.
+        tests:
+          - not_null
+      - name: location_id
+        description: Uppercased store or warehouse identifier.
+        tests:
+          - not_null
+      - name: product_sku
+        description: Uppercased SKU code.
+        tests:
+          - not_null
+      - name: on_hand_qty
+        description: Physical stock on hand. Cannot be negative.
+        tests:
+          - not_null
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+      - name: days_of_supply
+        description: Estimated days of remaining stock.
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              arguments:
+                min_value: 0
+
+  # (stg_customers and stg_supply_chain remain unchanged as per your previous version)

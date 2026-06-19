@@ -1,0 +1,8 @@
+# docker-compose.override.yml
+services:
+  scheduler:
+    volumes:
+      - ./data:/usr/local/airflow/data
+  triggerer:
+    volumes:
+      - ./data:/usr/local/airflow/data

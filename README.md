@@ -1,5 +1,7 @@
 # ph-retail-omnichannel
 
+![cover_img](https://tdhghaslnufgtzjybhhf.supabase.co/storage/v1/object/public/content/ETL%20Engineer%20Portfoilo/ph_retail_omnichannel.png)
+
 End-to-end ELT pipeline for a Philippine retail chain operating across online channels (Lazada, Shopee, SM Online) and physical stores (BGC, Cebu, Davao). Consolidates sales, inventory, customer, and supply chain data into a Kimball star schema on Snowflake for business analytics and dashboarding.
 
 ---
